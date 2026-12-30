@@ -37,20 +37,49 @@ services:
       retries: 10
       start_period: 30s
 
-  mysql:
-    image: mysql:8.0
-    container_name: ctlm-mysql
+  # PostgreSQL + pgvector: audit trail (JPA) and RAG embeddings (vector_store table)
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ctlm-postgres
     ports:
-      - "3306:3306"
+      - "5432:5432"
     environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: ctlmdb
+      POSTGRES_DB: ctlmdb
+      POSTGRES_USER: ctlm
+      POSTGRES_PASSWORD: ctlm
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      test: ["CMD-SHELL", "pg_isready -U ctlm -d ctlmdb"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 20s
+
+  # Ollama: local embedding model server for RAG
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ctlm-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+
+  # One-shot job: downloads the embedding model into the ollama volume, then exits.
+  ollama-pull:
+    image: ollama/ollama:latest
+    container_name: ctlm-ollama-pull
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "nomic-embed-text"]
+    restart: "no"
 
   app:
     build:
@@ -64,16 +93,22 @@ services:
       NEO4J_HOST: neo4j
       NEO4J_PORT: 7687
       NEO4J_PASSWORD: ""
-      MYSQL_HOST: mysql
-      MYSQL_PORT: 3306
-      MYSQL_DB: ctlmdb
-      MYSQL_USER: root
-      MYSQL_PASSWORD: root
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ctlmdb
+      DB_USER: ctlm
+      DB_PASSWORD: ctlm
+      OLLAMA_URL: http://ollama:11434
       GROQ_API_KEY: ${GROQ_API_KEY}
     depends_on:
       kafka:
         condition: service_healthy
       neo4j:
         condition: service_healthy
-      mysql:
+      postgres:
         condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+
+volumes:
+  ollama-models:
